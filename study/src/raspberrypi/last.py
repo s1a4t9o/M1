@@ -1,4 +1,4 @@
-#HIDASの左回転自動化
+#HIDASの左回転自動化（最新版）
 
 import cv2
 import numpy as np
