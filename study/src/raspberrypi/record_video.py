@@ -1,3 +1,5 @@
+#動画を撮影してmp4フォルダに保存
+
 from datetime import datetime
 from pathlib import Path
 
