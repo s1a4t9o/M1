@@ -1,4 +1,6 @@
-#HIDASの左回転自動化（最新版）
+#HIDASの左回転自動化を行い、画像処理後の960×540 30fpsの動画を保存する
+
+from datetime import datetime
 
 import cv2
 import numpy as np
@@ -27,7 +29,7 @@ upper_red1 = np.array([20,   255, 255])
 lower_red2 = np.array([170, 80,   0])
 upper_red2 = np.array([180, 255, 255])
 
-lower_green = np.array([55,  30,   0])
+lower_green = np.array([55,  60,   0])
 upper_green = np.array([90, 255, 255])
 
 
@@ -116,8 +118,11 @@ CAMERA_VFLIP = True
 OUTPUT_VIDEO_FPS = 30.0
 
 # 処理結果を動画保存するか
-SAVE_OUTPUT_VIDEO = False
-output_video_path = "mp4_output/output_marker_control.mp4"
+SAVE_OUTPUT_VIDEO = True
+output_video_path = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mp4",
+    datetime.now().strftime("marker_%Y%m%d_%H%M%S_%f.mp4")
+)
 
 
 def connect_hidas():
@@ -200,8 +205,6 @@ def send_hidas_command(command):
 
     message = command.rstrip("\n") + "\n"
     hidas_sock.sendall(message.encode("utf-8"))
-    if command.startswith("CMB"):
-        log.sent()
     print(f"送信: {command}")
 
     try:
@@ -210,9 +213,7 @@ def send_hidas_command(command):
             response_text = response.decode("utf-8", errors="replace").strip()
             # print(f"受信: {response_text}")
             return response_text
-        log.event("通信切断・応答なし", command[:3])
     except socket.timeout:
-        log.event("受信タイムアウト", command[:3])
         print("受信: タイムアウト（応答なし）")
 
     return None
@@ -295,7 +296,6 @@ def make_depressurize_states_by_pressure(depressurize_cells):
     try:
         pressures_by_cell = request_all_pressures()
     except (ValueError, TypeError, OSError) as exc:
-        log.event("圧力取得失敗", str(exc))
         print(f"圧力取得に失敗したため減圧を中止します: {exc}")
         return {unit_id: CELL_IDLE for unit_id in requested_units}
 
@@ -687,7 +687,6 @@ def print_motion_result(markers, motion_reference):
     previous_x = motion_reference["leftmost_x"]
     dx = current_x - previous_x
 
-    log.event("サイクル移動結果",f"最左マーカーのX変位 {dx:+.1f} px")
     if dx < 0:
         print(f"左方向に{abs(dx):.1f}px移動しました")
     elif dx > 0:
@@ -709,7 +708,6 @@ def print_motion_result(markers, motion_reference):
             m["angle_deg"] - previous_angles[cell_id]
         )
 
-        log.event("セル角度変化",f"セル{cell_id}: {angle_diff:+.1f} deg")
         print(f"セル{cell_id}: {angle_diff:.1f}deg")
 
 
@@ -920,10 +918,6 @@ def start_new_sequence(start_id, sequence_number):
     pressurize_cells, depressurize_cells = make_cells_from_start_id(start_id)
 
     print(f"セル{depressurize_cells}を減圧してください")
-    name = "回転開始（Nセル群に減圧指令）" if sequence_number == 1 else "セル構成更新（Nセル群に減圧指令）"
-    if log.stage == "反復加圧":
-        name = "通常回転再開（新Nセル群に減圧指令）"
-    log.command("通常回転", name, None, pressurize_cells, depressurize_cells)
     send_cell_command(depressurize_cells=depressurize_cells)
 
     return {
@@ -967,7 +961,6 @@ def start_stall_recovery(sequence_state):
     )
 
     if len(recovery_cells) == 0:
-        log.event("復帰対象セルなし")
         print("復帰加圧できるユニットがないため、通常制御を再開します")
         return {
             "recovery_cells": [],
@@ -983,7 +976,6 @@ def start_stall_recovery(sequence_state):
         f"直前まで減圧していたセル{recovery_cells}を加圧してください"
         f"（危険なユニット1・15は除外）"
     )
-    log.command("復帰加圧","一括加圧指令"," ".join(map(str,recovery_cells)))
     send_cell_command(pressurize_cells=recovery_cells)
 
     return {
@@ -1005,7 +997,6 @@ def run_stall_recovery(recovery_state):
         return False
 
     print("復帰加圧を終了し、全セルをアイドル状態にします")
-    log.command("復帰加圧","復帰加圧終了・全セルIdle")
     send_all_idle()
     return True
 
@@ -1023,7 +1014,6 @@ def start_recovery_search(start_id, markers):
     print("復帰後の加圧セル探索を開始します")
     print(f"探索対象の加圧セル: {pressurize_cells}")
     print(f"減圧セル: {depressurize_cells}")
-    log.command("寄与度探索","探索開始（Nセル群に減圧指令）",None,pressurize_cells,depressurize_cells)
     send_cell_command(depressurize_cells=depressurize_cells)
 
     return {
@@ -1116,8 +1106,6 @@ def run_recovery_search(search_state, markers):
         )
 
         print(f"探索試験: セル{cell_id}を加圧してください")
-        log.begin_test(markers)
-        log.command("寄与度探索","探索セルに加圧指令",cell_id)
         send_cell_command(
             pressurize_cells=[cell_id],
             depressurize_cells=depressurize_cells,
@@ -1132,7 +1120,6 @@ def run_recovery_search(search_state, markers):
 
         cell_id = pressurize_cells[search_state["test_index"]]
         print(f"探索試験: セル{cell_id}をアイドル状態にしてください")
-        log.command("寄与度探索","探索セルをIdleに変更",cell_id)
         send_cell_command(depressurize_cells=depressurize_cells)
         search_state["phase"] = "test_idle"
         search_state["phase_start_time"] = now
@@ -1165,7 +1152,6 @@ def run_recovery_search(search_state, markers):
         else:
             print(f"探索結果: セル{cell_id}の重心移動量を取得できませんでした")
 
-        log.result(test_index,cell_id,start_centroid_x,current_centroid_x,markers)
         next_index = test_index + 1
 
         if next_index < len(pressurize_cells):
@@ -1174,8 +1160,6 @@ def run_recovery_search(search_state, markers):
             search_state["test_start_centroid_x"] = current_centroid_x
 
             print(f"探索試験: セル{next_cell}を加圧してください")
-            log.begin_test(markers)
-            log.command("寄与度探索","探索セルに加圧指令",next_cell)
             send_cell_command(
                 pressurize_cells=[next_cell],
                 depressurize_cells=depressurize_cells,
@@ -1186,7 +1170,6 @@ def run_recovery_search(search_state, markers):
 
         if len(search_state["scores"]) == 0:
             print("移動量を取得できなかったため、7セルの探索をやり直します")
-            log.event("探索やり直し","全候補の寄与度取得不可")
             search_state["test_index"] = 0
             search_state["phase"] = "wait_after_depressurize"
             search_state["phase_start_time"] = now
@@ -1204,8 +1187,6 @@ def run_recovery_search(search_state, markers):
             f"（{best_moved_left_px:+.2f} px）"
         )
         print(f"セル{best_cell}の繰り返し加圧を開始します")
-        log.event("最良セルを選択",best_cell,score=best_moved_left_px,selected=best_cell)
-        log.command("反復加圧","加圧指令",best_cell)
         send_cell_command(
             pressurize_cells=[best_cell],
             depressurize_cells=depressurize_cells,
@@ -1220,7 +1201,6 @@ def run_recovery_search(search_state, markers):
 
         best_cell = search_state["best_cell"]
         print(f"セル{best_cell}をアイドル状態にしてください")
-        log.command("反復加圧","Idle指令",best_cell)
         send_cell_command(depressurize_cells=depressurize_cells)
         search_state["phase"] = "repeat_idle"
         search_state["phase_start_time"] = now
@@ -1232,7 +1212,6 @@ def run_recovery_search(search_state, markers):
 
         best_cell = search_state["best_cell"]
         print(f"セル{best_cell}を再び加圧してください")
-        log.command("反復加圧","加圧指令",best_cell)
         send_cell_command(
             pressurize_cells=[best_cell],
             depressurize_cells=depressurize_cells,
@@ -1300,7 +1279,6 @@ def run_pressurize_sequence(sequence_state):
 
         # 加圧していたセルだけをIdleに戻し、
         # 減圧対象セルは222のまま維持する
-        log.command("通常回転","Idle指令",active_cell)
         send_cell_command(
             depressurize_cells=depressurize_cells
         )
@@ -1353,7 +1331,6 @@ def run_pressurize_sequence(sequence_state):
 
     # 現在の加圧セルを111にしながら、
     # 減圧対象セルは222のまま維持する
-    log.command("通常回転","加圧指令",cell_id)
     send_cell_command(
         pressurize_cells=[cell_id],
         depressurize_cells=depressurize_cells
@@ -1630,161 +1607,6 @@ def process_frame(image, prev_id_positions):
     return image, markers, circularity, id_positions
 
 
-# --- 実験記録（制御指令の生成・送受信から独立） ---
-import atexit
-import sys
-import tempfile
-from datetime import date
-from pathlib import Path
-from queue import Queue, Empty
-from threading import Thread
-from openpyxl import Workbook
-from openpyxl.styles import Font
-from openpyxl.utils import get_column_letter
-
-
-class ExperimentLog:
-    def __init__(self, folder):
-        folder.mkdir(parents=True, exist_ok=True)
-        day = date.today().strftime("%Y%m%d")
-        number = 1
-        while True:
-            suffix = "th" if 11 <= number % 100 <= 13 else {1:"st", 2:"nd", 3:"rd"}.get(number % 10, "th")
-            self.path = folder / f"{day}_{number}{suffix}.xlsx"
-            try:
-                self.path.touch(exist_ok=False)
-                break
-            except FileExistsError:
-                number += 1
-        self.book = Workbook()
-        self.summary = self.book.active
-        self.summary.title = "実験結果一覧"
-        self.events = self.book.create_sheet("制御イベント")
-        self.search = self.book.create_sheet("寄与度探索結果")
-        for sheet, headers in [
-            (self.summary, "試行ID 目標距離_cm 終了時推定距離_cm 制御開始から終了_s 回転開始から終了_s 復帰回数 終了理由"),
-            (self.events, "時刻_s 制御段階 イベント 対象セル・判定内容 円形度 検出数_個 推定距離_cm PセルID_加圧順 NセルID 復帰番号 左方向移動量_px"),
-            (self.search, "復帰番号 試験順 セルID 開始_s 終了_s 開始重心X_px 終了重心X_px 左方向移動量_px 開始検出数 終了検出数 開始円形度 終了円形度 開始時の重心計算対象ID 終了時の重心計算対象ID 反復加圧に選択"),
-        ]:
-            sheet.append(headers.split())
-            for cell in sheet[1]:
-                cell.font = Font(bold=True)
-                sheet.column_dimensions[get_column_letter(cell.column)].width = max(14, len(cell.value)*2+2)
-        self.events.column_dimensions["D"].width = 48
-        self.start = time.monotonic()
-        self.rotation = None
-        self.target = self.distance = self.circularity = self.count = None
-        self.recovery = 0
-        self.stage = "初期化"
-        self.reason = "実行中"
-        self.pending = self.test = None
-        self.jobs = Queue()
-        self.closed = False
-        self.summary.append(self._summary(0))
-        self._save()
-        self.thread = Thread(target=self._writer, daemon=True)
-        self.thread.start()
-        atexit.register(self.close)
-        print(f"実験記録: {self.path}", flush=True)
-
-    def elapsed(self):
-        return round(time.monotonic() - self.start, 3)
-
-    def _summary(self, t):
-        return [self.path.stem, self.target, self.distance, t, None if self.rotation is None else round(t-self.rotation, 3), self.recovery, self.reason]
-
-    def _save(self):
-        # 同じディレクトリ内で完成したブックだけを公開する。
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, suffix=".tmp", delete=False) as f:
-            tmp = Path(f.name)
-        try:
-            self.book.save(tmp)
-            os.replace(tmp, self.path)
-        finally:
-            tmp.unlink(missing_ok=True)
-
-    def _writer(self):
-        while True:
-            batch = [self.jobs.get()]
-            try:
-                while batch[-1] is not None:
-                    batch.append(self.jobs.get_nowait())
-            except Empty:
-                pass
-            for item in batch:
-                if item is None:
-                    continue
-                row, summary, trial, selected = item
-                self.events.append(row)
-                for col, value in enumerate(summary, 1):
-                    self.summary.cell(2, col).value = value
-                if trial is not None:
-                    self.search.append(trial)
-                if selected is not None:
-                    for cells in reversed(list(self.search.rows)[1:]):
-                        if cells[0].value == row[9] and cells[2].value == selected and cells[7].value is not None:
-                            cells[-1].value = "○"
-                            break
-            try:
-                self._save()
-            except Exception as exc:
-                print(f"実験記録の書き込み失敗: {exc}（保存先: {self.path}）", file=sys.stderr, flush=True)
-            if batch[-1] is None:
-                return
-
-    def event(self, name, detail=None, p=None, n=None, score=None, trial=None, selected=None):
-        t = self.elapsed()
-        row = [t,self.stage,name,detail,self.circularity,self.count,self.distance,
-               " ".join(map(str,p or [])) or None," ".join(map(str,n or [])) or None,self.recovery or None,score]
-        self.jobs.put((row,self._summary(t),trial,selected))
-
-    def command(self, stage, name, detail=None, p=None, n=None):
-        self.stage = stage
-        self.pending = (name, detail, p, n)
-
-    def sent(self):
-        if self.pending:
-            self.event(*self.pending)
-            self.pending = None
-
-    def begin_test(self, markers):
-        self.test = (self.elapsed(),self.count,self.circularity,self.ids(markers))
-
-    @staticmethod
-    def ids(markers):
-        return " ".join(str(i) for i in sorted(m["assigned_id"] for m in markers if m["assigned_id"] != -1))
-
-    def result(self, index, cell, x0, x1, markers):
-        t, count, circ, ids = self.test
-        score = None if x0 is None or x1 is None else x0-x1
-        trial = [self.recovery,index+1,cell,t,self.elapsed(),x0,x1,score,count,self.count,circ,self.circularity,ids,self.ids(markers),None]
-        self.event("寄与度確定" if score is not None else "寄与度取得不可",cell,score=score,trial=trial)
-
-    def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        if self.reason == "実行中":
-            self.reason = "中断または例外終了"
-        self.stage = "終了"
-        self.event("制御終了",self.reason)
-        self.jobs.put(None)
-        self.thread.join()
-
-
-log = ExperimentLog(Path(__file__).resolve().parent / "experiment_logs")
-
-def _record_uncaught(kind, exc, tb):
-    if isinstance(exc, KeyboardInterrupt):
-        log.reason = "Ctrl+Cで中断"
-    elif log.reason in ("実行中", "ESCで中断"):
-        log.reason = f"{kind.__name__}: {exc}"
-    log.event("例外終了", str(exc))
-    sys.__excepthook__(kind, exc, tb)
-
-sys.excepthook = _record_uncaught
-# --- 実験記録ここまで ---
-
 picam2 = Picamera2()
 
 camera_config = picam2.create_preview_configuration(
@@ -1814,7 +1636,7 @@ if SAVE_OUTPUT_VIDEO:
         output_video_path,
         fourcc,
         OUTPUT_VIDEO_FPS,
-        (CAMERA_WIDTH, CAMERA_HEIGHT)
+        (DISPLAY_WIDTH, DISPLAY_HEIGHT)
     )
 
     if not writer.isOpened():
@@ -1841,17 +1663,12 @@ while True:
         print("数値を入力してください")
 
 print(f"目標移動距離: {target_distance_cm:.2f} cm")
-log.target = target_distance_cm
 print("Enterキーを押すと回転モードを開始します")
 input()
 
-log.start = time.monotonic()
-log.event("制御開始")
 try:
     hidas_sock = connect_hidas()
 except OSError as exc:
-    log.reason = f"TCP接続失敗: {exc}"
-    log.event("TCP接続失敗", str(exc))
     picam2.stop()
 
     if writer is not None:
@@ -1923,12 +1740,9 @@ try:
         )
 
         latest_markers = markers
-        log.count = len(markers)
-        log.circularity = None if circularity is None else float(circularity)
 
         # 回転開始後は、真下を通過したセル区間を毎フレーム監視する。
         if step1_cleared:
-            old_interval = None if boundary_tracker is None else boundary_tracker["stable_interval"]
             boundary_tracker = update_boundary_tracker(markers, boundary_tracker)
 
             # 毎フレーム、現在の累積移動距離を計算して目標距離と比較する。
@@ -1936,17 +1750,10 @@ try:
                 boundary_tracker
             )
 
-            log.distance = None if current_distance_cm is None else abs(current_distance_cm)
-            if boundary_tracker is not None and old_interval != boundary_tracker["stable_interval"]:
-                new_interval = boundary_tracker["stable_interval"] + 1
-                log.event("真下セル区間の初回確定" if old_interval is None else "真下セル区間の切替確定", f"区間{new_interval} / 累積{boundary_tracker['crossed_intervals']}区間")
             if current_distance_cm is not None:
                 if abs(current_distance_cm) >= target_distance_cm:
                     target_reached = True
 
-                    log.reason = "推定距離が目標に到達"
-                    log.stage = "終了"
-                    log.event("目標到達判定")
                     print(
                         f"目標距離に到達しました: "
                         f"目標={target_distance_cm:.2f} cm, "
@@ -1956,15 +1763,9 @@ try:
                     # 目標到達フレームで直ちに全セルをIdleへ戻す。
                     if hidas_sock is not None:
                         print("全セルをアイドル状態にします")
-                        log.command("終了","全セルにIdle指令")
                         send_all_idle()
 
-                    break
-
         processed_frame = draw_motion_result(processed_frame, motion_result_text)
-
-        if writer is not None:
-            writer.write(processed_frame)
 
         display_frame = cv2.resize(
             processed_frame,
@@ -1973,6 +1774,11 @@ try:
         )
 
         cv2.imshow("marker result", display_frame)
+        if writer is not None:
+            writer.write(display_frame)
+
+        if target_reached:
+            break
 
         if not step1_cleared:
             valid_marker_count = sum(
@@ -1983,14 +1789,12 @@ try:
             # 検出マーカーが5個未満の場合はHIDASとして扱わない
             if valid_marker_count < 16:
                 if not step1_instruction_printed:
-                    log.event("HIDAS検出待ち")
                     print("HIDASが見つかりません")
                     step1_instruction_printed = True
 
                 cv2.imshow("marker result", display_frame)
 
                 if cv2.waitKey(1) & 0xFF == 27:
-                    log.reason = "ESCで中断"
                     break
 
                 continue
@@ -2000,7 +1804,6 @@ try:
                 cv2.imshow("marker result", display_frame)
 
                 if cv2.waitKey(1) & 0xFF == 27:
-                    log.reason = "ESCで中断"
                     break
 
                 continue
@@ -2008,21 +1811,17 @@ try:
             if circularity > CIRCULARITY_THRESHOLD:
                 if step1_instruction_printed:
                     print("全セルをアイドル状態にします")
-                    log.command("初期加圧","開始条件成立・全セルIdle")
                     send_all_idle()
 
                 print("回転開始")
-                log.rotation = log.elapsed()
                 step1_cleared = True
             else:
                 if not step1_instruction_printed:
                     print("HIDASを加圧してください")
-                    log.command("初期加圧","全セルに加圧指令","1〜16")
                     send_cell_command(pressurize_cells=list(range(1, 17)))
                     step1_instruction_printed = True
 
                 if cv2.waitKey(1) & 0xFF == 27:
-                    log.reason = "ESCで中断"
                     break
 
                 continue
@@ -2126,16 +1925,12 @@ try:
                 stall_reference_control = current_control
                 stalled_cycle_count = 1
 
-            log.event("加圧セル列を1周",f"同じP/N構成 {stalled_cycle_count}/{MAX_STALLED_CYCLES}")
             print(
                 f"同じ加圧・減圧セルでの経過サイクル数: "
                 f"{stalled_cycle_count}/{MAX_STALLED_CYCLES}"
             )
 
             if stalled_cycle_count >= MAX_STALLED_CYCLES:
-                log.recovery += 1
-                log.stage = "停滞判定"
-                log.event("停滞判定",f"同じP/N構成 {stalled_cycle_count}サイクル")
                 recovery_state = start_stall_recovery(sequence_state)
                 waiting_for_motion_result = False
                 waiting_for_next_cycle = False
@@ -2174,21 +1969,14 @@ try:
                 waiting_for_next_cycle = False
 
         if cv2.waitKey(1) & 0xFF == 27:
-            log.reason = "ESCで中断"
             break
 
 except KeyboardInterrupt:
-    log.reason = "Ctrl+Cで中断"
-    log.event("中断",log.reason)
     print("\nCtrl+Cによる中断を受け付けました")
     print_boundary_distance(boundary_tracker, label="中断時点")
 
 finally:
     # ESC・Ctrl+C・例外終了のいずれでも最終結果を表示する。
-    record_error = sys.exc_info()[1]
-    if record_error is not None:
-        log.reason = f"{type(record_error).__name__}: {record_error}"
-        log.event("異常終了",log.reason)
     print_boundary_distance(boundary_tracker, label="終了時点")
 
     # 終了前に、加圧・減圧中のセルをすべてIdleへ戻す。
@@ -2196,17 +1984,15 @@ finally:
     if hidas_sock is not None and not target_reached:
         try:
             print("全セルをアイドル状態にします")
-            log.command("終了","全セルにIdle指令")
             send_all_idle()
         except Exception as exc:
-            log.event("終了時Idle送信失敗",str(exc))
             print(f"終了時のIdle送信に失敗しました: {exc}")
-
-    picam2.stop()
 
     if writer is not None:
         writer.release()
+        print(f"動画を保存しました: {output_video_path}")
 
+    picam2.stop()
     cv2.destroyAllWindows()
 
     if hidas_sock is not None:
@@ -2214,4 +2000,3 @@ finally:
             hidas_sock.close()
         except OSError:
             pass
-
