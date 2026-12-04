@@ -120,7 +120,7 @@ OUTPUT_VIDEO_FPS = 30.0
 # 処理結果を動画保存するか
 SAVE_OUTPUT_VIDEO = True
 output_video_path = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "mp4",
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mp4",
     datetime.now().strftime("marker_%Y%m%d_%H%M%S_%f.mp4")
 )
 
