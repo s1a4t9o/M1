@@ -15,10 +15,10 @@ from libcamera import Transform
 # =========================
 # パラメータ
 # =========================
-MAX_CENTER_DISTANCE = 5
-RADIUS_RATIO_MIN = 0.2
-RADIUS_RATIO_MAX = 0.8
-MIN_AREA = 18
+MAX_CENTER_DISTANCE = 5  # 同心円の組み合わせ・重複判定に使う中心間距離の閾値[px]
+RADIUS_RATIO_MIN = 0.2  # 小さい円／大きい円の半径比の下限
+RADIUS_RATIO_MAX = 0.8  # 小さい円／大きい円の半径比の上限
+MIN_AREA = 18  # 円候補として採用する輪郭の最小面積[px²]
 
 # =========================
 # HSV色閾値
@@ -33,47 +33,47 @@ lower_green = np.array([55,  60,   0])
 upper_green = np.array([90, 255, 255])
 
 
-CIRCULARITY_THRESHOLD = 0.75
-TARGET_ANGLE_DEG = -30
+CIRCULARITY_THRESHOLD = 0.75  # この円形度を超えたら回転制御を開始
+TARGET_ANGLE_DEG = -30  # 加圧開始セルを選ぶ基準角度[deg]
 
-MAX_START_ID_JUMP = 3
-MAX_TRACK_DISTANCE = 50
+MAX_START_ID_JUMP = 3  # 開始セル更新を許すID間距離の上限（この値未満）
+MAX_TRACK_DISTANCE = 50  # 前フレームと同じIDとして追跡する最大距離[px]
 
-COMMAND_INTERVAL_SEC = 3.0  # 通常の加圧時間
-FIRST_CELL_FROM_SECOND_SEQUENCE_SEC = 15.0  # 2サイクル目以降、各サイクル最初の加圧だけに使う時間
-IDLE_INTERVAL_SEC = 1.0  # Idle指示後、次の加圧までの待ち時間
-DEPRESSURIZE_INTERVAL_SEC = 3.0  # 減圧時間
+COMMAND_INTERVAL_SEC = 3.0  # 通常の加圧時間・1周後の結果確認と次周開始の各待ち時間[s]
+FIRST_CELL_FROM_SECOND_SEQUENCE_SEC = 15.0  # 2回目以降の減圧指示で始まる制御の初回加圧時間[s]
+IDLE_INTERVAL_SEC = 1.0  # Idle指示後、次のセルの加圧までの待ち時間[s]
+DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始までの待ち時間[s]
 
 # =========================
 # 加圧・減圧セル停滞時の復帰動作
 # =========================
-MAX_STALLED_CYCLES = 10
-RECOVERY_PRESSURIZE_SEC = 20.0
-RECOVERY_EXCLUDED_UNITS = {1, 9, 10, 15}
+MAX_STALLED_CYCLES = 10  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
+RECOVERY_PRESSURIZE_SEC = 20.0  # 復帰時の一括加圧時間[s]
+RECOVERY_EXCLUDED_UNITS = {1, 9, 10, 15}  # 復帰時の一括加圧から除外するユニットID
 
 # 復帰後、最も移動しやすい加圧セルを探索するときの時間
-RECOVERY_SEARCH_PRESSURIZE_SEC = 3.0
-RECOVERY_SEARCH_IDLE_SEC = 3.0
-RECOVERY_CONTROL_CHANGE_STABLE_FRAMES = 5
+RECOVERY_SEARCH_PRESSURIZE_SEC = 3.0  # 探索・最良セルの反復動作での加圧時間[s]
+RECOVERY_SEARCH_IDLE_SEC = 3.0  # 探索・最良セルの反復動作でのIdle待ち時間[s]
+RECOVERY_CONTROL_CHANGE_STABLE_FRAMES = 5  # 探索中の構成変更を確定する連続フレーム数
 
 # =========================
 # 真下セル通過による移動距離推定
 # =========================
-CELL_INTERVAL_LENGTH_CM = 34.0
-BOTTOM_ANGLE_DEG = -90.0
-BOTTOM_INTERVAL_STABLE_FRAMES = 3
+CELL_INTERVAL_LENGTH_CM = 34.0  # 1セル区間の通過に対応する移動距離[cm]
+BOTTOM_ANGLE_DEG = -90.0  # 真下位置として扱う角度[deg]
+BOTTOM_INTERVAL_STABLE_FRAMES = 3  # 真下区間の切り替えを確定する連続フレーム数
 
 # =========================
 # TCP通信設定
 # =========================
-HOST = "10.109.199.103"
-PORT = 60001
-SOCKET_TIMEOUT_SEC = 5.0
+HOST = "10.109.199.103"  # HIDAS制御サーバーのIPアドレス
+PORT = 60001  # HIDAS制御サーバーのTCPポート番号
+SOCKET_TIMEOUT_SEC = 5.0  # TCP接続・送受信のタイムアウト時間[s]
 
 # 各ユニットごとの減圧閾値[kPa]
 # 各ユニット内の3セルは、そのユニットに設定された閾値を共通で使用する。
 # センサの個体差に合わせて、ユニット1～16の値を個別に調整する。
-MIN_VENT_PRESSURE_KPA = {
+MIN_VENT_PRESSURE_KPA = {  # ユニットID: 減圧閾値[kPa]（この値を超えるセルだけ減圧）
     1: -1,
     2: 0.80,
     3: 0.80,
@@ -92,10 +92,10 @@ MIN_VENT_PRESSURE_KPA = {
     16: 0.50,
 }
 
-# 1セルあたりの3桁の動作番号
-CELL_IDLE = "000"
-CELL_INF = "111"
-CELL_VENT = "222"
+# 1ユニット内の3セルに対する動作番号
+CELL_IDLE = "000"  # Idle
+CELL_INF = "111"  # 加圧
+CELL_VENT = "222"  # 減圧
 
 # 接続済みソケットを保持する
 hidas_sock = None
@@ -111,15 +111,15 @@ DISPLAY_WIDTH = 960
 DISPLAY_HEIGHT = 540
 
 # カメラ画像を180度回転する設定
-CAMERA_HFLIP = True
-CAMERA_VFLIP = True
+CAMERA_HFLIP = True  # カメラ画像を左右反転するか
+CAMERA_VFLIP = True  # カメラ画像を上下反転するか
 
 # 動画保存時のFPS
 OUTPUT_VIDEO_FPS = 30.0
 
 # 処理結果を動画保存するか
 SAVE_OUTPUT_VIDEO = True
-output_video_path = os.path.join(
+output_video_path = os.path.join(  # 保存先はsrc/mp4配下、ファイル名には撮影日時を使用
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mp4",
     datetime.now().strftime("marker_%Y%m%d_%H%M%S_%f.mp4")
 )
@@ -205,7 +205,6 @@ def send_hidas_command(command):
 
     message = command.rstrip("\n") + "\n"
     hidas_sock.sendall(message.encode("utf-8"))
-    print(f"送信: {command}")
 
     try:
         response = hidas_sock.recv(8192)
@@ -694,21 +693,6 @@ def print_motion_result(markers, motion_reference):
     else:
         print("左右方向の移動はほぼありません")
 
-    print("角度変化量:")
-
-    previous_angles = motion_reference["angle_by_id"]
-
-    for m in sorted(valid_markers, key=lambda item: item["assigned_id"]):
-        cell_id = m["assigned_id"]
-
-        if cell_id not in previous_angles:
-            continue
-
-        angle_diff = normalize_angle_diff(
-            m["angle_deg"] - previous_angles[cell_id]
-        )
-
-        print(f"セル{cell_id}: {angle_diff:.1f}deg")
 
 
 
@@ -974,7 +958,6 @@ def start_stall_recovery(sequence_state):
     )
     print(
         f"直前まで減圧していたセル{recovery_cells}を加圧してください"
-        f"（危険なユニット1・15は除外）"
     )
     send_cell_command(pressurize_cells=recovery_cells)
 
@@ -1678,10 +1661,10 @@ except OSError as exc:
     raise RuntimeError(f"HIDASにTCP接続できませんでした: {exc}") from exc
 
 print("回転モード開始")
-print("ESCキーで終了します")
 
 
 step1_cleared = False
+rotation_start_time = None  # 回転開始からの経過時間を計測する基準時刻
 step1_instruction_printed = False
 step2_first_output_done = False
 
@@ -1786,10 +1769,10 @@ try:
                 if m["assigned_id"] != -1
             )
 
-            # 検出マーカーが5個未満の場合はHIDASとして扱わない
+            # 検出マーカーが16個未満の場合はHIDASとして扱わない
             if valid_marker_count < 16:
                 if not step1_instruction_printed:
-                    print("HIDASが見つかりません")
+                    print("HIDASが見つかりません（検出マーカー16個未満）")
                     step1_instruction_printed = True
 
                 cv2.imshow("marker result", display_frame)
@@ -1799,7 +1782,7 @@ try:
 
                 continue
 
-            # 5個以上検出できた場合は、従来どおり円形度で加圧/回転開始を判断
+            # 16個以上検出できた場合は、円形度で加圧/回転開始を判断
             if circularity is None:
                 cv2.imshow("marker result", display_frame)
 
@@ -1814,6 +1797,7 @@ try:
                     send_all_idle()
 
                 print("回転開始")
+                rotation_start_time = time.monotonic()
                 step1_cleared = True
             else:
                 if not step1_instruction_printed:
@@ -1976,8 +1960,16 @@ except KeyboardInterrupt:
     print_boundary_distance(boundary_tracker, label="中断時点")
 
 finally:
+    rotation_elapsed_sec = (
+        None if rotation_start_time is None
+        else time.monotonic() - rotation_start_time
+    )
     # ESC・Ctrl+C・例外終了のいずれでも最終結果を表示する。
     print_boundary_distance(boundary_tracker, label="終了時点")
+    if rotation_elapsed_sec is None:
+        print("回転開始から終了までの時間: 回転開始前に終了しました", flush=True)
+    else:
+        print(f"回転開始から終了までの時間: {rotation_elapsed_sec:.2f} 秒", flush=True)
 
     # 終了前に、加圧・減圧中のセルをすべてIdleへ戻す。
     # 目標到達時は到達フレームですでにIdle送信済みなので二重送信しない。
