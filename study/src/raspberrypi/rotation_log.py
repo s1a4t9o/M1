@@ -62,7 +62,7 @@ BOTTOM_INTERVAL_STABLE_FRAMES = 3  # 真下区間の切り替えを確定する�
 # =========================
 # TCP通信設定
 # =========================
-HOST = "192.168.11.4"  # HIDAS制御サーバーのIPアドレス
+HOST = "192.168.10.3"  # HIDAS制御サーバーのIPアドレス
 PORT = 60001  # HIDAS制御サーバーのTCPポート番号
 SOCKET_TIMEOUT_SEC = 5.0  # TCP接続・送受信のタイムアウト時間[s]
 
