@@ -89,9 +89,9 @@ MIN_VENT_PRESSURE_KPA = {
 }
 
 # 1ユニット内の3セルに対する動作番号
-CELL_IDLE = "000"  # 3セルすべてIdle
-CELL_INF = "111"  # 3セルすべて加圧
-CELL_VENT = "222"  # 3セルすべて減圧
+CELL_IDLE = "000"  # Idle
+CELL_INF = "111"  # 加圧
+CELL_VENT = "222"  # 減圧
 
 # 接続済みソケットを保持する
 hidas_sock = None
