@@ -1,7 +1,6 @@
 # HIDASマーカー認識・描画専用コード
 # 制御指示・TCP通信は行わない
 
-
 import cv2
 import numpy as np
 import math
