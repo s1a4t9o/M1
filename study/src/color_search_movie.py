@@ -7,7 +7,7 @@ import numpy as np
 MIN_AREA = 35
 
 # === 入力動画 ===
-input_video_path = "../mp4_input/raw_camera.mp4"
+input_video_path = "mp4/12081.MOV"
 
 cap = cv2.VideoCapture(input_video_path)
 if not cap.isOpened():
@@ -33,8 +33,8 @@ upper_red1 = np.array([20,   255, 255])
 lower_red2 = np.array([170, 80,   0])
 upper_red2 = np.array([180, 255, 255])
 
-lower_green = np.array([50,  50,   50])
-upper_green = np.array([80, 255, 255])
+lower_green = np.array([40,  30,   0])
+upper_green = np.array([90, 255, 255])
 
 
 
