@@ -55,7 +55,7 @@ RECOVERY_CONTROL_CHANGE_STABLE_FRAMES = 5  # 探索中の構成変更を確定�
 # =========================
 # 真下セル通過による移動距離推定
 # =========================
-CELL_INTERVAL_LENGTH_CM = 34.0  # 1セル区間の通過に対応する移動距離[cm]
+CELL_INTERVAL_LENGTH_CM = 35.14656  # 1セル区間の通過に対応する移動距離[cm]
 BOTTOM_ANGLE_DEG = -90.0  # 真下位置として扱う角度[deg]
 BOTTOM_INTERVAL_STABLE_FRAMES = 3  # 真下区間の切り替えを確定する連続フレーム数
 
