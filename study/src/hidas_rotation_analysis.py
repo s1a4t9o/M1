@@ -1,4 +1,4 @@
-#HIDASのマーカーを検出し、回転モードの指示を出すプログラム（入力：動画）
+#HIDASのマーカーを検出し、回転モードの指示を出すプログラム（入力：動画　出力：動画）
 
 import cv2
 import numpy as np
@@ -554,6 +554,17 @@ def draw_neighbor_distances(image, markers):
 
         cv2.line(image, (x1, y1), (x2, y2), (255, 255, 0), 1)
 
+        distance_px = math.hypot(x2 - x1, y2 - y1)
+        label = f"{distance_px:.1f} px"
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        (text_width, text_height), baseline = cv2.getTextSize(label, font, 0.5, 1)
+        height, width = image.shape[:2]
+        text_x = max(0, min(int((x1 + x2) / 2 - text_width / 2), width - text_width))
+        text_y = max(text_height, min(int((y1 + y2) / 2) - 6, height - baseline))
+        # 接続線の中点に、背景と重なっても読める縁取り付きで表示
+        cv2.putText(image, label, (text_x, text_y), font, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(image, label, (text_x, text_y), font, 0.5, (255, 255, 0), 1, cv2.LINE_AA)
+
     return image
 
 
@@ -588,6 +599,33 @@ def draw_bottom_reference(image, markers, hid_center):
 
     # 真下基準線（画像下方向）
     cv2.line(image, (hx, hy), (hx, h - 1), (0, 0, 255), 3)
+
+    # 移動距離計算と同じ ID1→ID16→ID15→... の向きで区間内割合を表示
+    bottom_position = get_bottom_cell_position(markers)
+    if bottom_position is not None:
+        interval_index = int(math.floor(bottom_position))
+        fraction = bottom_position - interval_index
+        start_id = ((-interval_index) % 16) + 1
+        end_id = ((-interval_index - 1) % 16) + 1
+        marker_by_id = {m["assigned_id"]: m for m in markers}
+        start_marker = marker_by_id.get(start_id)
+        end_marker = marker_by_id.get(end_id)
+        distance_text = "N/A"
+        if start_marker is not None and end_marker is not None:
+            # 入力画像上のマーカー中心間の直線距離[px]
+            sx, sy = start_marker["center"]
+            ex, ey = end_marker["center"]
+            distance_px = math.hypot(ex - sx, ey - sy)
+            distance_text = f"{distance_px:.1f} px"
+        cv2.putText(
+            image,
+            f"BOTTOM: ID{start_id}-ID{end_id}  {fraction * 100.0:.1f}%  DIST: {distance_text}",
+            (20, 35),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.65,
+            (0, 255, 255),
+            2,
+        )
 
     valid = [m for m in markers if m["assigned_id"] != -1]
     if not valid:
