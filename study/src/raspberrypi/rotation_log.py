@@ -28,7 +28,6 @@ upper_red2 = np.array([180, 255, 255])
 lower_green = np.array([55,  30,   0])
 upper_green = np.array([90, 255, 255])
 
-
 CIRCULARITY_THRESHOLD = 0.75  # この円形度を超えたら回転制御を開始
 TARGET_ANGLE_DEG = -30  # 加圧開始セルを選ぶ基準角度[deg]
 
@@ -45,7 +44,7 @@ DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始まで
 # =========================
 MAX_STALLED_CYCLES = 10  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
 RECOVERY_PRESSURIZE_SEC = 20.0  # 復帰時の一括加圧時間[s]
-RECOVERY_EXCLUDED_UNITS = {1, 9, 10, 15}  # 復帰時の一括加圧から除外するユニットID
+RECOVERY_EXCLUDED_UNITS = set()  # 復帰時の一括加圧から除外するユニットID
 
 # 復帰後、最も移動しやすい加圧セルを探索するときの時間
 RECOVERY_SEARCH_PRESSURIZE_SEC = 3.0  # 探索・最良セルの反復動作での加圧時間[s]
@@ -77,13 +76,13 @@ MIN_VENT_PRESSURE_KPA = {
     5: 1,
     6: 1,
     7: 1,
-    8: 2.3,
+    8: 1,
     9: 0.30,
     10: 0.10,
     11: 3.5,
     12: -10,
     13: 0.8,
-    14: 3,
+    14: 2.5,
     15: -10,
     16: 0.50,
 }
