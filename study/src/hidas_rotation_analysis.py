@@ -43,8 +43,8 @@ BOTTOM_ANGLE_DEG = -90.0
 # =========================
 # 入出力動画
 # =========================
-input_video_path = "../mp4_input/12081.MOV"
-output_video_path = "../mp4_output/12081_control.mp4"
+input_video_path = "../mp4_input/1210.MOV"
+output_video_path = "../mp4_output/1210_control.mp4"
 
 
 def find_circles(mask, MIN_AREA):

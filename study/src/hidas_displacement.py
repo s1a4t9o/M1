@@ -132,8 +132,8 @@ def main():
 
     #入力と出力のパス
 
-    parser.add_argument("input_video", type=Path, nargs="?", default=Path("../mp4_input/12081.MOV"))
-    parser.add_argument("output_csv", type=Path, nargs="?", default=Path("../mp4_output/displacement_12081.csv"))
+    parser.add_argument("input_video", type=Path, nargs="?", default=Path("../mp4_input/1210.MOV"))
+    parser.add_argument("output_csv", type=Path, nargs="?", default=Path("../mp4_output/displacement_1210.csv"))
 
     args = parser.parse_args()
     if args.input_video.resolve() == args.output_csv.resolve():
