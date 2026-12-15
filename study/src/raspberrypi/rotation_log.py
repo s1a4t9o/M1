@@ -29,7 +29,7 @@ lower_green = np.array([55,  30,   0])
 upper_green = np.array([90, 255, 255])
 
 CIRCULARITY_THRESHOLD = 0.75  # この円形度を超えたら回転制御を開始
-TARGET_ANGLE_DEG = -30  # 加圧開始セルを選ぶ基準角度[deg]
+TARGET_ANGLE_DEG = -20  # 加圧開始セルを選ぶ基準角度[deg]
 
 MAX_START_ID_JUMP = 3  # 開始セル更新を許すID間距離の上限（この値未満）
 MAX_TRACK_DISTANCE = 50  # 前フレームと同じIDとして追跡する最大距離[px]

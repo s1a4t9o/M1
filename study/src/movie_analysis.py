@@ -1,4 +1,4 @@
-#HIDASのマーカーを検出し、回転モードの指示を出すプログラム（入力：動画　出力：動画）
+##HIDASのマーカーを検出し、重心・角度等を描画（入力：動画　出力：動画）
 
 import cv2
 import numpy as np
@@ -43,7 +43,7 @@ BOTTOM_ANGLE_DEG = -90.0
 # =========================
 # 入出力動画
 # =========================
-input_video_path = "../mp4_input/1210.MOV"
+input_video_path = "../mp4_input/siny.mp4"
 output_video_path = "../mp4_output/1210_control.mp4"
 
 
