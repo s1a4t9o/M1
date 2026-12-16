@@ -65,26 +65,26 @@ HOST = "192.168.10.3"  # HIDAS制御サーバーのIPアドレス
 PORT = 60001  # HIDAS制御サーバーのTCPポート番号
 SOCKET_TIMEOUT_SEC = 5.0  # TCP接続・送受信のタイムアウト時間[s]
 
-# 各ユニットごとの減圧閾値[kPa]
-# 各ユニット内の3セルは、そのユニットに設定された閾値を共通で使用する。
-# センサの個体差に合わせて、ユニット1～16の値を個別に調整する。
+# 全48セルの減圧下限値 [kPa]
+# ユニットID: [セル1, セル2, セル3]（圧力応答の順）
+# 各セルの圧力が対応する下限値以下なら、そのセルはIdleにする。
 MIN_VENT_PRESSURE_KPA = {
-    1: -1,
-    2: 0.30,
-    3: 0.30,
-    4: 1.2,
-    5: 0.30,
-    6: 0.30,
-    7: 0.30,
-    8: 0.30,
-    9: 0.30,
-    10: 0.30,
-    11: 0.30,
-    12: 0.30,
-    13: 1.0,
-    14: 1.5,
-    15: -1,
-    16: 0,
+    1: [-1.00, -1.00, -1.00],
+    2: [0.30, 0.30, 0.30],
+    3: [0.30, 0.30, 0.30],
+    4: [1.20, 1.20, 1.20],
+    5: [0.30, 0.30, 0.30],
+    6: [0.30, 0.30, 0.30],
+    7: [0.30, 0.30, 0.30],
+    8: [0.30, 0.30, 0.30],
+    9: [0.30, 0.30, 0.30],
+    10: [0.30, 0.30, 0.30],
+    11: [0.30, 0.30, 0.30],
+    12: [0.30, 0.30, 0.30],
+    13: [1.00, 1.00, 1.00],
+    14: [1.50, 1.50, 1.50],
+    15: [-1.00, -1.00, -1.00],
+    16: [0.00, 0.00, 0.00],
 }
 
 # 1ユニット内の3セルに対する動作番号
@@ -275,11 +275,11 @@ def make_depressurize_states_by_pressure(depressurize_cells):
     ユニット内の3セルを個別に判定した3桁状態を返す。
 
     各セルについて、
-        圧力 > ユニット別閾値  : 2（VENT）
-        圧力 <= ユニット別閾値 : 0（Idle）
+        圧力 > セル別閾値  : 2（VENT）
+        圧力 <= セル別閾値 : 0（Idle）
 
     例:
-        [2.15, 1.45, 0.20] kPa -> "220"
+        圧力 [0.50, 0.50, 0.50]、下限値 [0.30, 0.50, 0.40] kPa -> "202"
 
     圧力取得に失敗した場合は、安全のため全セルをIdleにする。
     """
@@ -306,14 +306,15 @@ def make_depressurize_states_by_pressure(depressurize_cells):
             continue
 
         state_digits = []
-        threshold = MIN_VENT_PRESSURE_KPA.get(unit_id)
+        thresholds = MIN_VENT_PRESSURE_KPA.get(unit_id)
 
-        if threshold is None:
-            # print(f"ユニット{unit_id}: 減圧閾値が未設定 → 000")
+        if not isinstance(thresholds, (list, tuple)) or len(thresholds) != 3:
+            # 3セル分の設定が揃わない場合はユニット全体をIdleにする。
             states_by_unit[unit_id] = CELL_IDLE
             continue
 
         for cell_no, pressure in enumerate(pressures, start=1):
+            threshold = thresholds[cell_no - 1]
             if pressure > threshold:
                 state_digits.append("2")
                 result = "VENT"
