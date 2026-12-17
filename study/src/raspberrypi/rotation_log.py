@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import math
 import time
+import select
 import socket
 import os
 from picamera2 import Picamera2
@@ -1589,6 +1590,14 @@ def process_frame(image, prev_id_positions):
     return image, markers, circularity, id_positions
 
 
+def show_marker_result(frame):
+    display_frame = cv2.resize(
+        frame, (DISPLAY_WIDTH, DISPLAY_HEIGHT), interpolation=cv2.INTER_AREA
+    )
+    cv2.imshow("marker result", display_frame)
+    return display_frame
+
+
 # --- 実験記録（制御指令の生成・送受信から独立） ---
 import atexit
 import sys
@@ -1801,25 +1810,8 @@ while True:
 
 print(f"目標移動距離: {target_distance_cm:.2f} cm")
 log.target = target_distance_cm
-print("Enterキーを押すと回転モードを開始します")
-input()
-
-log.start = time.monotonic()
-log.event("制御開始")
-try:
-    hidas_sock = connect_hidas()
-except OSError as exc:
-    log.reason = f"TCP接続失敗: {exc}"
-    log.event("TCP接続失敗", str(exc))
-    picam2.stop()
-
-    if writer is not None:
-        writer.release()
-
-    cv2.destroyAllWindows()
-    raise RuntimeError(f"HIDASにTCP接続できませんでした: {exc}") from exc
-
-print("回転モード開始")
+print("プレビュー中：端末または画像ウィンドウでEnterを押すと回転開始、画像ウィンドウでEscを押すと終了します")
+previewing = True
 
 
 step1_cleared = False
@@ -1880,6 +1872,32 @@ try:
             prev_id_positions
         )
 
+        if previewing:
+            show_marker_result(processed_frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27:
+                log.reason = "プレビュー中にESCで中断"
+                break
+            if key not in (10, 13):
+                # Raspberry Piの端末入力を描画を止めずに確認する。
+                if not select.select([sys.stdin], [], [], 0)[0]:
+                    continue
+                if not sys.stdin.readline().endswith("\n"):
+                    log.reason = "プレビュー中に端末入力が終了"
+                    break
+
+            log.start = time.monotonic()
+            log.event("制御開始")
+            try:
+                hidas_sock = connect_hidas()
+            except OSError as exc:
+                log.event("TCP接続失敗", str(exc))
+                raise RuntimeError(f"HIDASにTCP接続できませんでした: {exc}") from exc
+            print("回転モード開始")
+            previewing = False
+            # 接続後の新しいフレームから制御と録画を開始する。
+            continue
+
         latest_markers = markers
         log.count = len(markers)
         log.circularity = None if circularity is None else float(circularity)
@@ -1924,13 +1942,7 @@ try:
         if writer is not None:
             writer.write(processed_frame)
 
-        display_frame = cv2.resize(
-            processed_frame,
-            (DISPLAY_WIDTH, DISPLAY_HEIGHT),
-            interpolation=cv2.INTER_AREA
-        )
-
-        cv2.imshow("marker result", display_frame)
+        display_frame = show_marker_result(processed_frame)
 
         if not step1_cleared:
             valid_marker_count = sum(
