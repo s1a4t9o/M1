@@ -44,7 +44,7 @@ DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始まで
 # 加圧・減圧セル停滞時の復帰動作
 # =========================
 MAX_STALLED_CYCLES = 10  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
-RECOVERY_PRESSURIZE_SEC = 20.0  # 復帰時の一括加圧時間[s]
+RECOVERY_PRESSURIZE_SEC = 15.0  # 復帰時の一括加圧時間[s]
 RECOVERY_EXCLUDED_UNITS = set()  # 復帰時の一括加圧から除外するユニットID
 
 # 復帰後、最も移動しやすい加圧セルを探索するときの時間
