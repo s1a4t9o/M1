@@ -38,6 +38,7 @@ MAX_TRACK_DISTANCE = 50  # 前フレームと同じIDとして追跡する最大
 COMMAND_INTERVAL_SEC = 3.0  # 通常の加圧時間・1周後の結果確認と次周開始の各待ち時間[s]
 FIRST_CELL_FROM_SECOND_SEQUENCE_SEC = 15.0  # 2回目以降の減圧指示で始まる制御の初回加圧時間[s]
 IDLE_INTERVAL_SEC = 1.0  # Idle指示後、次のセルの加圧までの待ち時間[s]
+IDLE_MARKER_TIMEOUT_SEC = 30.0  # 未検出のIdleセルを単独加圧する時間の上限[s]
 DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始までの待ち時間[s]
 
 # =========================
@@ -576,6 +577,11 @@ def calculate_overall_circularity(markers):
     return 4 * math.pi * area / (perimeter ** 2)
 
 
+def idle_cell_id(start_id):
+    # 左回転で次に加圧対象に入るセル（16の次は1）
+    return start_id % 16 + 1
+
+
 def make_cells_from_start_id(start_id):
     pressurize_cells = [
         ((start_id - 1 - i) % 16) + 1
@@ -583,7 +589,7 @@ def make_cells_from_start_id(start_id):
     ]
 
     # 左回転で次に加圧対象に入るセルは減圧せず、Idleにする（16の次は1）。
-    next_start_id = start_id % 16 + 1
+    next_start_id = idle_cell_id(start_id)
     depressurize_cells = [
         cell_id for cell_id in range(1, 17)
         if cell_id not in pressurize_cells and cell_id != next_start_id
@@ -898,7 +904,7 @@ def start_new_sequence(start_id, sequence_number):
         "sequence_index": 0,
         "cycle_count": 0,
         "waiting_after_depressurize": True,
-        "depressurize_command_time": time.time(),
+        "depressurize_command_time": time.monotonic(),
         "active_pressurize_cell": None,
         "pressurize_start_time": None,
         "waiting_after_idle": False,
@@ -1205,6 +1211,41 @@ def run_recovery_search(search_state, markers):
     return search_state, None
 
 
+def pause_for_idle_marker(cell_id):
+    """未検出になった時点で一度だけ全セルを停止し、対象だけ加圧する。"""
+    paused_at = time.monotonic()
+    log.command("マーカー再検出待ち", "未検出・全セルIdle", cell_id)
+    send_all_idle()
+    log.command("マーカー再検出待ち", "単独加圧開始", cell_id, [cell_id])
+    send_cell_command(pressurize_cells=[cell_id])
+    return {
+        "cell_id": cell_id,
+        "paused_at": paused_at,
+        "deadline": time.monotonic() + IDLE_MARKER_TIMEOUT_SEC,
+    }
+
+
+def resume_after_idle_marker(sequence_state, pause):
+    """中断前の指令を復元し、通常制御のタイマーから中断時間を除く。"""
+    active = sequence_state["active_pressurize_cell"]
+    # 中断時点で既に加圧時間が終了していたセルは再加圧しない。
+    if active is not None and (
+        pause["paused_at"] - sequence_state["pressurize_start_time"]
+        >= sequence_state["active_pressurize_duration"]
+    ):
+        active = None
+    pressurize = [active] if active is not None else []
+    depressurize = sequence_state["depressurize_cells"]
+    log.command("通常回転", "再検出・中断位置から再開", pause["cell_id"],
+                pressurize, depressurize)
+    send_cell_command(pressurize_cells=pressurize, depressurize_cells=depressurize)
+    duration = time.monotonic() - pause["paused_at"]
+    for key in ("depressurize_command_time", "pressurize_start_time", "idle_start_time"):
+        if sequence_state[key] is not None:
+            sequence_state[key] += duration
+    return duration
+
+
 def run_pressurize_sequence(sequence_state):
     """
     1セルずつ、次の順番で指示を出す。
@@ -1224,7 +1265,7 @@ def run_pressurize_sequence(sequence_state):
     if sequence_state is None:
         return sequence_state, False
 
-    now = time.time()
+    now = time.monotonic()
 
     # 最初に減圧指示を出してから、指定時間だけ待つ
     if sequence_state.get("waiting_after_depressurize", False):
@@ -1825,6 +1866,7 @@ current_start_id = None
 prev_id_positions = None
 
 sequence_state = None
+marker_pause = None
 pending_start_id = None
 motion_reference = None
 
@@ -2052,12 +2094,50 @@ try:
                 )
                 motion_reference = capture_motion_reference(markers)
 
-        if (
-            recovery_state is None
+        normal_rotation = (
+            sequence_state is not None
+            and recovery_state is None
             and recovery_search_state is None
-            and not waiting_for_motion_result
-            and not waiting_for_next_cycle
-        ):
+        )
+        if normal_rotation:
+            idle_id = idle_cell_id(current_start_id)
+            detected = any(m["assigned_id"] == idle_id for m in markers)
+            if marker_pause is None and not detected:
+                marker_pause = pause_for_idle_marker(idle_id)
+
+            if marker_pause is not None:
+                now = time.monotonic()
+                if not detected and now < marker_pause["deadline"]:
+                    if cv2.waitKey(1) & 0xFF == 27:
+                        log.reason = "ESCで中断"
+                        break
+                    continue
+
+                # 圧力取得を伴う通常指令の前に単独加圧を止める。
+                resumed = detected and now <= marker_pause["deadline"]
+                reason = "再検出" if resumed else "タイムアウト"
+                log.command("マーカー再検出待ち", reason + "・全セルIdle", idle_id)
+                send_all_idle()
+                if resumed:
+                    duration = resume_after_idle_marker(sequence_state, marker_pause)
+                    if waiting_for_motion_result:
+                        motion_result_wait_start += duration
+                    if waiting_for_next_cycle:
+                        next_cycle_wait_start += duration
+                else:
+                    # 旧構成の周回待ち・次候補・停滞判定を破棄する。
+                    current_start_id = idle_id
+                    pending_start_id = None
+                    waiting_for_motion_result = False
+                    waiting_for_next_cycle = False
+                    stalled_cycle_count = 0
+                    stall_reference_control = None
+                    sequence_number += 1
+                    sequence_state = start_new_sequence(current_start_id, sequence_number)
+                    motion_reference = capture_motion_reference(markers)
+                marker_pause = None
+
+        if normal_rotation and not waiting_for_motion_result and not waiting_for_next_cycle:
             sequence_state, one_cycle_finished = run_pressurize_sequence(sequence_state)
         else:
             one_cycle_finished = False
@@ -2115,10 +2195,10 @@ try:
                 continue
 
             waiting_for_motion_result = True
-            motion_result_wait_start = time.time()
+            motion_result_wait_start = time.monotonic()
 
         if waiting_for_motion_result:
-            now = time.time()
+            now = time.monotonic()
 
             if now - motion_result_wait_start >= COMMAND_INTERVAL_SEC:
                 print_motion_result(markers, motion_reference)
@@ -2128,10 +2208,10 @@ try:
 
                 waiting_for_motion_result = False
                 waiting_for_next_cycle = True
-                next_cycle_wait_start = time.time()
+                next_cycle_wait_start = time.monotonic()
 
         if waiting_for_next_cycle:
-            now = time.time()
+            now = time.monotonic()
 
             if now - next_cycle_wait_start >= COMMAND_INTERVAL_SEC:
                 if pending_start_id is not None:
