@@ -44,13 +44,17 @@ DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始まで
 # =========================
 # 加圧・減圧セル停滞時の復帰動作
 # =========================
-MAX_STALLED_CYCLES = 15  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
+MAX_STALLED_CYCLES = 10  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
+RECOVERY_SHORT_DISTANCE_RATIO = 0.65  # 隣接距離の中央値に対する比率がこの値未満ならIdleセルを単独加圧
+RECOVERY_IDLE_PRESSURIZE_SEC = 15.0  # 短縮時のIdleセル単独加圧時間[s]
 RECOVERY_PRESSURIZE_SEC = 15.0  # 復帰時の一括加圧時間[s]
+RECOVERY_MIN_VENT_PRESSURE_KPA = 1.0  # 従来復帰の探索・反復中のみ適用する共通の減圧下限値[kPa]
 RECOVERY_EXCLUDED_UNITS = set()  # 復帰時の一括加圧から除外するユニットID
 
 # 復帰後、最も移動しやすい加圧セルを探索するときの時間
 RECOVERY_SEARCH_PRESSURIZE_SEC = 3.0  # 探索・最良セルの反復動作での加圧時間[s]
 RECOVERY_SEARCH_IDLE_SEC = 3.0  # 探索・最良セルの反復動作でのIdle待ち時間[s]
+RECOVERY_MAX_REPEAT_CYCLES = 15  # 最良セルの加圧→Idleをこの回数終えたら再探索（探索試験は除く）
 RECOVERY_CONTROL_CHANGE_STABLE_FRAMES = 5  # 探索中の構成変更を確定する連続フレーム数
 
 # =========================
@@ -67,7 +71,10 @@ HOST = "192.168.10.3"  # HIDAS制御サーバーのIPアドレス
 PORT = 60001  # HIDAS制御サーバーのTCPポート番号
 SOCKET_TIMEOUT_SEC = 5.0  # TCP接続・送受信のタイムアウト時間[s]
 
-# 全48セルの減圧下限値 [kPa]
+LOW_PRESSURE_START_KPA = 1.0  # 通常回転中、この圧力以下で個別に補助加圧を開始
+PRESSURE_CHECK_INTERVAL_SEC = 0.2  # 通常指令の合間に圧力を確認する間隔[s]
+
+# 全48セルの減圧下限値・補助加圧の終了圧力 [kPa]
 # ユニットID: [セル1, セル2, セル3]（圧力応答の順）
 # 各セルの圧力が対応する下限値以下なら、そのセルはIdleにする。
 MIN_VENT_PRESSURE_KPA = {
@@ -131,13 +138,13 @@ def connect_hidas():
     return sock
 
 
-def make_cmb_command(
+def make_unit_states(
     pressurize_cells=None,
     depressurize_cells=None,
     depressurize_states=None,
 ):
     """
-    16ユニット分のCMBコマンドを作る。
+    CMBコマンド用に16ユニット分の状態を作る。
 
     加圧ユニット         : 111
     通常の減圧ユニット   : 222
@@ -187,6 +194,11 @@ def make_cmb_command(
         else:
             states.append(CELL_IDLE)
 
+    return states
+
+
+def make_cmb_command(pressurize_cells=None, depressurize_cells=None, depressurize_states=None):
+    states = make_unit_states(pressurize_cells, depressurize_cells, depressurize_states)
     return "CMB " + " ".join(states)
 
 
@@ -271,7 +283,7 @@ def request_all_pressures():
     return parse_sma_pressures(response)
 
 
-def make_depressurize_states_by_pressure(depressurize_cells):
+def make_depressurize_states_by_pressure(depressurize_cells, *, min_pressure_kpa=None):
     """
     減圧予定ユニットについてCMAで圧力を確認し、
     ユニット内の3セルを個別に判定した3桁状態を返す。
@@ -283,7 +295,8 @@ def make_depressurize_states_by_pressure(depressurize_cells):
     例:
         圧力 [0.50, 0.50, 0.50]、下限値 [0.30, 0.50, 0.40] kPa -> "202"
 
-    圧力取得に失敗した場合は、安全のため全セルをIdleにする。
+    min_pressure_kpaの指定時は全セルに共通の下限値を使う。
+    圧力取得に失敗した場合は減圧対象をIdleにする。
     """
     requested_units = list(depressurize_cells or [])
 
@@ -305,6 +318,13 @@ def make_depressurize_states_by_pressure(depressurize_cells):
         if pressures is None or len(pressures) != 3:
             # print(f"ユニット{unit_id}: 圧力データなし → 000")
             states_by_unit[unit_id] = CELL_IDLE
+            continue
+
+        if min_pressure_kpa is not None:
+            states_by_unit[unit_id] = "".join(
+                "2" if math.isfinite(pressure) and pressure > min_pressure_kpa else "0"
+                for pressure in pressures
+            )
             continue
 
         state_digits = []
@@ -336,7 +356,7 @@ def make_depressurize_states_by_pressure(depressurize_cells):
     return states_by_unit
 
 
-def send_cell_command(pressurize_cells=None, depressurize_cells=None):
+def send_cell_command(pressurize_cells=None, depressurize_cells=None, *, min_pressure_kpa=None):
     """
     ユニット指定からCMBコマンドを作成して送信する。
 
@@ -344,7 +364,7 @@ def send_cell_command(pressurize_cells=None, depressurize_cells=None):
     各ユニット内の3セルを個別判定して3桁の指示を作る。
     """
     depressurize_states = make_depressurize_states_by_pressure(
-        depressurize_cells
+        depressurize_cells, min_pressure_kpa=min_pressure_kpa
     )
 
     command = make_cmb_command(
@@ -357,6 +377,75 @@ def send_cell_command(pressurize_cells=None, depressurize_cells=None):
 def send_all_idle():
     """全16セルをIdleにする。"""
     send_cell_command()
+
+
+class NormalPressureControl:
+    """通常回転の指令と48セルの補助加圧を同じCMBにまとめる。"""
+
+    def __init__(self):
+        self.assisting = set()
+        self.pending = set()
+        self.base_states = []
+        self.last_command = None
+        self.next_check = 0.0
+
+    def send(self, pressurize_cells=None, depressurize_cells=None):
+        self.base_states = make_unit_states(pressurize_cells, depressurize_cells)
+        self.update(force=True)
+
+    def update(self, *, force=False):
+        if not self.base_states or (not force and time.monotonic() < self.next_check):
+            return
+
+        try:
+            readings = request_all_pressures()
+        except (ValueError, TypeError, OSError) as exc:
+            log.event("圧力取得失敗", str(exc))
+            readings = {}
+
+        states = []
+        active = set()
+        for unit, base in enumerate(self.base_states, start=1):
+            pressures = readings.get(unit)
+            limits = MIN_VENT_PRESSURE_KPA.get(unit)
+            valid = (pressures is not None and len(pressures) == 3
+                     and isinstance(limits, (list, tuple)) and len(limits) == 3)
+            digits = []
+            for index, mode in enumerate(base):
+                key = (unit, index + 1)
+                if not valid or not math.isfinite(pressures[index]):
+                    # 補助加圧を止め、再測定できたときに終了圧力を再判定する。
+                    digits.append("1" if mode == "1" else "0")
+                    continue
+
+                pressure, limit = pressures[index], limits[index]
+                if pressure >= limit:
+                    self.pending.discard(key)
+                elif pressure <= LOW_PRESSURE_START_KPA:
+                    self.pending.add(key)
+
+                if mode == "1":
+                    digits.append("1")  # 通常の加圧時間は短縮しない
+                elif key in self.pending:
+                    active.add(key)
+                    digits.append("1")
+                elif mode == "2" and pressure > limit and key not in self.assisting:
+                    digits.append("2")
+                else:
+                    digits.append("0")
+
+            # いったん停止した減圧は次の通常指令まで再開しない。
+            state = "".join(digits)
+            if "2" in base:
+                self.base_states[unit - 1] = state.replace("1", "0")
+            states.append(state)
+
+        command = "CMB " + " ".join(states)
+        if force or command != self.last_command:
+            send_hidas_command(command)
+            self.last_command = command
+        self.assisting = active
+        self.next_check = time.monotonic() + PRESSURE_CHECK_INTERVAL_SEC
 
 
 def find_circles(mask, MIN_AREA):
@@ -890,10 +979,10 @@ def start_new_sequence(start_id, sequence_number):
 
     print(f"セル{depressurize_cells}を減圧してください")
     name = "回転開始（Nセル群に減圧指令）" if sequence_number == 1 else "セル構成更新（Nセル群に減圧指令）"
-    if log.stage == "反復加圧":
+    if log.stage in ("反復加圧", "Idleセル復帰"):
         name = "通常回転再開（新Nセル群に減圧指令）"
     log.command("通常回転", name, None, pressurize_cells, depressurize_cells)
-    send_cell_command(depressurize_cells=depressurize_cells)
+    normal_pressure.send(depressurize_cells=depressurize_cells)
 
     return {
         "pressurize_cells": pressurize_cells,
@@ -919,16 +1008,52 @@ def start_new_sequence(start_id, sequence_number):
     }
 
 
-def start_stall_recovery(sequence_state):
-    """
-    加圧・減圧セルの組み合わせが10サイクル変わらなかった場合の
-    復帰動作を開始する。
+def is_idle_gap_short(start_id, markers):
+    """現在のフレームで両端のIDが一意に分かる隣接区間だけを比較する。"""
+    centers = {}
+    for marker in markers:
+        cell_id = marker["assigned_id"]
+        if 1 <= cell_id <= 16:
+            centers[cell_id] = marker["center"] if cell_id not in centers else None
 
-    直前まで減圧していたユニットを加圧するが、危険なユニット1・15は
-    必ず除外する。復帰加圧中は、それ以外のユニットをIdleにする。
-    """
+    distances = {}
+    for cell_id, center in centers.items():
+        neighbor = centers.get(idle_cell_id(cell_id))
+        if center is not None and neighbor is not None:
+            distances[cell_id] = math.dist(center, neighbor)
+
+    pair = f"ID{start_id}-{idle_cell_id(start_id)}"
+    if start_id not in distances or len(distances) < 2:
+        log.event("復帰距離判定不可・従来復帰", pair)
+        return False
+
+    distance = distances[start_id]
+    median = float(np.median(list(distances.values())))
+    threshold = median * RECOVERY_SHORT_DISTANCE_RATIO
+    short = distance < threshold
+    detail = (f"{pair}: {distance:.2f}px / 中央値 {median:.2f}px "
+              f"({len(distances)}区間) / 閾値 {threshold:.2f}px")
+    print(f"復帰距離判定: {detail}")
+    log.event("短縮・Idleセル復帰" if short else "従来復帰", detail)
+    return short
+
+
+def start_stall_recovery(sequence_state, markers):
+    """停滞時に一度だけ、Idleセル単独加圧と従来の一括加圧を選択する。"""
     if sequence_state is None:
         return None
+
+    start_id = sequence_state["pressurize_cells"][0]
+    if is_idle_gap_short(start_id, markers):
+        idle_id = idle_cell_id(start_id)
+        print(f"復帰動作: Idleセル{idle_id}を{RECOVERY_IDLE_PRESSURIZE_SEC}秒間単独加圧します")
+        log.command("Idleセル復帰", "単独加圧開始", idle_id, [idle_id])
+        send_cell_command(pressurize_cells=[idle_id])
+        return {
+            "recovery_cells": [idle_id],
+            "deadline": time.monotonic() + RECOVERY_IDLE_PRESSURIZE_SEC,
+            "search_after": False,
+        }
 
     recovery_cells = sorted(
         set(sequence_state["depressurize_cells"])
@@ -940,8 +1065,8 @@ def start_stall_recovery(sequence_state):
         print("復帰加圧できるユニットがないため、通常制御を再開します")
         return {
             "recovery_cells": [],
-            "start_time": time.time(),
-            "command_sent": False,
+            "deadline": None,
+            "search_after": True,
         }
 
     print(
@@ -956,8 +1081,8 @@ def start_stall_recovery(sequence_state):
 
     return {
         "recovery_cells": recovery_cells,
-        "start_time": time.time(),
-        "command_sent": True,
+        "deadline": time.monotonic() + RECOVERY_PRESSURIZE_SEC,
+        "search_after": True,
     }
 
 
@@ -966,16 +1091,26 @@ def run_stall_recovery(recovery_state):
     if recovery_state is None:
         return True
 
-    if not recovery_state["command_sent"]:
+    if recovery_state["deadline"] is None:
         return True
 
-    if time.time() - recovery_state["start_time"] < RECOVERY_PRESSURIZE_SEC:
+    if time.monotonic() < recovery_state["deadline"]:
         return False
 
     print("復帰加圧を終了し、全セルをアイドル状態にします")
-    log.command("復帰加圧","復帰加圧終了・全セルIdle")
+    stage = "復帰加圧" if recovery_state["search_after"] else "Idleセル復帰"
+    log.command(stage, "復帰加圧終了・全セルIdle")
     send_all_idle()
     return True
+
+
+def send_recovery_search_command(depressurize_cells, active_cell=None):
+    """従来復帰の探索・反復中に出す指令だけ、復帰専用の減圧下限を使う。"""
+    send_cell_command(
+        pressurize_cells=[active_cell] if active_cell is not None else [],
+        depressurize_cells=depressurize_cells,
+        min_pressure_kpa=RECOVERY_MIN_VENT_PRESSURE_KPA,
+    )
 
 
 def start_recovery_search(start_id, markers):
@@ -992,7 +1127,7 @@ def start_recovery_search(start_id, markers):
     print(f"探索対象の加圧セル: {pressurize_cells}")
     print(f"減圧セル: {depressurize_cells}")
     log.command("寄与度探索","探索開始（Nセル群に減圧指令）",None,pressurize_cells,depressurize_cells)
-    send_cell_command(depressurize_cells=depressurize_cells)
+    send_recovery_search_command(depressurize_cells)
 
     return {
         "reference_start_id": start_id,
@@ -1008,6 +1143,7 @@ def start_recovery_search(start_id, markers):
         ),
         "scores": {},
         "best_cell": None,
+        "completed_repeats": 0,
         "change_candidate_start_id": None,
         "change_candidate_count": 0,
     }
@@ -1019,7 +1155,7 @@ def run_recovery_search(search_state, markers):
 
     各候補セルを「3秒加圧→3秒Idle」で試す。加圧前後のマーカー重心X座標
     を比較し、重心を画像左方向へ最も動かした1セルを選ぶ。そのセルを
-    同じ「3秒加圧→3秒Idle」で繰り返す。
+    同じ「3秒加圧→3秒Idle」で繰り返し、上限までに復帰しなければ再探索する。
 
     戻り値:
         search_state, changed_start_id
@@ -1086,10 +1222,7 @@ def run_recovery_search(search_state, markers):
         print(f"探索試験: セル{cell_id}を加圧してください")
         log.begin_test(markers)
         log.command("寄与度探索","探索セルに加圧指令",cell_id)
-        send_cell_command(
-            pressurize_cells=[cell_id],
-            depressurize_cells=depressurize_cells,
-        )
+        send_recovery_search_command(depressurize_cells, cell_id)
         search_state["phase"] = "test_pressurize"
         search_state["phase_start_time"] = now
         return search_state, None
@@ -1101,7 +1234,7 @@ def run_recovery_search(search_state, markers):
         cell_id = pressurize_cells[search_state["test_index"]]
         print(f"探索試験: セル{cell_id}をアイドル状態にしてください")
         log.command("寄与度探索","探索セルをIdleに変更",cell_id)
-        send_cell_command(depressurize_cells=depressurize_cells)
+        send_recovery_search_command(depressurize_cells)
         search_state["phase"] = "test_idle"
         search_state["phase_start_time"] = now
         return search_state, None
@@ -1144,10 +1277,7 @@ def run_recovery_search(search_state, markers):
             print(f"探索試験: セル{next_cell}を加圧してください")
             log.begin_test(markers)
             log.command("寄与度探索","探索セルに加圧指令",next_cell)
-            send_cell_command(
-                pressurize_cells=[next_cell],
-                depressurize_cells=depressurize_cells,
-            )
+            send_recovery_search_command(depressurize_cells, next_cell)
             search_state["phase"] = "test_pressurize"
             search_state["phase_start_time"] = now
             return search_state, None
@@ -1174,10 +1304,7 @@ def run_recovery_search(search_state, markers):
         print(f"セル{best_cell}の繰り返し加圧を開始します")
         log.event("最良セルを選択",best_cell,score=best_moved_left_px,selected=best_cell)
         log.command("反復加圧","加圧指令",best_cell)
-        send_cell_command(
-            pressurize_cells=[best_cell],
-            depressurize_cells=depressurize_cells,
-        )
+        send_recovery_search_command(depressurize_cells, best_cell)
         search_state["phase"] = "repeat_pressurize"
         search_state["phase_start_time"] = now
         return search_state, None
@@ -1189,7 +1316,7 @@ def run_recovery_search(search_state, markers):
         best_cell = search_state["best_cell"]
         print(f"セル{best_cell}をアイドル状態にしてください")
         log.command("反復加圧","Idle指令",best_cell)
-        send_cell_command(depressurize_cells=depressurize_cells)
+        send_recovery_search_command(depressurize_cells)
         search_state["phase"] = "repeat_idle"
         search_state["phase_start_time"] = now
         return search_state, None
@@ -1199,12 +1326,16 @@ def run_recovery_search(search_state, markers):
             return search_state, None
 
         best_cell = search_state["best_cell"]
+        search_state["completed_repeats"] += 1
+        if search_state["completed_repeats"] >= RECOVERY_MAX_REPEAT_CYCLES:
+            detail = f"セル{best_cell}の反復加圧が{RECOVERY_MAX_REPEAT_CYCLES}回完了"
+            print(f"{detail}したため、7セルを再探索します")
+            log.event("反復上限・再探索", detail)
+            return start_recovery_search(reference_start_id, markers), None
+
         print(f"セル{best_cell}を再び加圧してください")
         log.command("反復加圧","加圧指令",best_cell)
-        send_cell_command(
-            pressurize_cells=[best_cell],
-            depressurize_cells=depressurize_cells,
-        )
+        send_recovery_search_command(depressurize_cells, best_cell)
         search_state["phase"] = "repeat_pressurize"
         search_state["phase_start_time"] = now
 
@@ -1238,7 +1369,7 @@ def resume_after_idle_marker(sequence_state, pause):
     depressurize = sequence_state["depressurize_cells"]
     log.command("通常回転", "再検出・中断位置から再開", pause["cell_id"],
                 pressurize, depressurize)
-    send_cell_command(pressurize_cells=pressurize, depressurize_cells=depressurize)
+    normal_pressure.send(pressurize_cells=pressurize, depressurize_cells=depressurize)
     duration = time.monotonic() - pause["paused_at"]
     for key in ("depressurize_command_time", "pressurize_start_time", "idle_start_time"):
         if sequence_state[key] is not None:
@@ -1298,15 +1429,11 @@ def run_pressurize_sequence(sequence_state):
         if now - pressurize_start_time < active_pressurize_duration:
             return sequence_state, False
 
-        # 加圧時間終了後、必ず同じセルをIdleに戻す
+        # 通常加圧を終了し、低圧のセルだけ補助加圧を続ける。
         print(f"セル{active_cell}をアイドル状態にしてください")
 
-        # 加圧していたセルだけをIdleに戻し、
-        # 減圧対象セルは222のまま維持する
         log.command("通常回転","Idle指令",active_cell)
-        send_cell_command(
-            depressurize_cells=depressurize_cells
-        )
+        normal_pressure.send(depressurize_cells=depressurize_cells)
 
         sequence_state["active_pressurize_cell"] = None
         sequence_state["pressurize_start_time"] = None
@@ -1354,10 +1481,8 @@ def run_pressurize_sequence(sequence_state):
 
     print(f"セル{cell_id}を加圧してください")
 
-    # 現在の加圧セルを111にしながら、
-    # 減圧対象セルは222のまま維持する
     log.command("通常回転","加圧指令",cell_id)
-    send_cell_command(
+    normal_pressure.send(
         pressurize_cells=[cell_id],
         depressurize_cells=depressurize_cells
     )
@@ -1866,6 +1991,7 @@ current_start_id = None
 prev_id_positions = None
 
 sequence_state = None
+normal_pressure = NormalPressureControl()
 marker_pause = None
 pending_start_id = None
 motion_reference = None
@@ -2058,6 +2184,7 @@ try:
             recovery_finished = run_stall_recovery(recovery_state)
 
             if recovery_finished:
+                search_after = recovery_state["search_after"]
                 recovery_state = None
                 stalled_cycle_count = 0
                 stall_reference_control = None
@@ -2068,10 +2195,11 @@ try:
                     recovery_start_id = current_start_id
 
                 current_start_id = recovery_start_id
-                recovery_search_state = start_recovery_search(
-                    current_start_id,
-                    markers,
-                )
+                if search_after:
+                    recovery_search_state = start_recovery_search(current_start_id, markers)
+                else:
+                    sequence_number += 1
+                    sequence_state = start_new_sequence(current_start_id, sequence_number)
                 motion_reference = capture_motion_reference(markers)
 
         if recovery_search_state is not None:
@@ -2188,7 +2316,8 @@ try:
                 log.recovery += 1
                 log.stage = "停滞判定"
                 log.event("停滞判定",f"同じP/N構成 {stalled_cycle_count}サイクル")
-                recovery_state = start_stall_recovery(sequence_state)
+                normal_pressure = NormalPressureControl()
+                recovery_state = start_stall_recovery(sequence_state, markers)
                 waiting_for_motion_result = False
                 waiting_for_next_cycle = False
                 pending_start_id = None
@@ -2224,6 +2353,9 @@ try:
                     pending_start_id = None
 
                 waiting_for_next_cycle = False
+
+        if normal_rotation and marker_pause is None:
+            normal_pressure.update()
 
         if cv2.waitKey(1) & 0xFF == 27:
             log.reason = "ESCで中断"

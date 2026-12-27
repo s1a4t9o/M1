@@ -253,21 +253,40 @@ def get_bottom_continuous_position(markers):
     return None
 
 
-def draw_neighbor_distances(image, markers):
+def draw_neighbor_distances(image, markers, *, labels_only=False):
     if len(markers) < 2:
         return image
 
     markers_sorted = sorted(markers, key=lambda m: m["angle"])
     n = len(markers_sorted)
 
-    for i in range(n):
+    height, width = image.shape[:2]
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for i in range(n if n > 2 else 1):
         m1 = markers_sorted[i]
         m2 = markers_sorted[(i + 1) % n]
 
         x1, y1 = m1["center"]
         x2, y2 = m2["center"]
 
-        cv2.line(image, (x1, y1), (x2, y2), (255, 255, 0), 1)
+        if not labels_only:
+            cv2.line(image, (x1, y1), (x2, y2), (255, 255, 0), 1)
+            continue
+
+        dx, dy = x2 - x1, y2 - y1
+        distance = math.hypot(dx, dy)
+        if distance == 0:
+            continue
+
+        # 角度昇順のため、画像座標では (−dy, dx) が辺の外向き法線。
+        label = f"{distance:.1f}px"
+        (w, h), baseline = cv2.getTextSize(label, font, 0.5, 1)
+        offset = 55 + max(0, 80 - distance)
+        x = round((x1 + x2 - w) / 2 - offset * dy / distance)
+        y = round((y1 + y2 + h) / 2 + offset * dx / distance)
+        origin = (max(2, min(x, width - w - 2)), max(h + 2, min(y, height - baseline - 2)))
+        cv2.putText(image, label, origin, font, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(image, label, origin, font, 0.5, (255, 255, 0), 1, cv2.LINE_AA)
 
     return image
 
@@ -533,14 +552,15 @@ def process_image(image):
             (0, 255, 255),
             2
         )
+    draw_neighbor_distances(image, markers, labels_only=True)
     return image, markers
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    default_input = Path(__file__).resolve().parent / "images" / "yaba.jpg"
+    default_input = Path(__file__).resolve().parent / "images" / "284.jpg"
     parser.add_argument("input", type=Path, nargs="?", default=default_input,
-                        help="入力画像のパス（省略時はスクリプトと同じ階層の images/yaba.jpg）")
+                        help="入力画像のパス（省略時はスクリプトと同じ階層の images/284.jpg）")
     parser.add_argument("output", type=Path, nargs="?", help="出力先（省略時は入力名_result.png）")
     args = parser.parse_args()
     source = args.input
