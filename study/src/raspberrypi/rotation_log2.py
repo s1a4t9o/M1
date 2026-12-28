@@ -71,7 +71,8 @@ HOST = "192.168.10.3"  # HIDAS制御サーバーのIPアドレス
 PORT = 60001  # HIDAS制御サーバーのTCPポート番号
 SOCKET_TIMEOUT_SEC = 5.0  # TCP接続・送受信のタイムアウト時間[s]
 
-LOW_PRESSURE_START_KPA = 1.0  # 通常回転中、この圧力以下で個別に補助加圧を開始
+LOW_PRESSURE_START_KPA = 1.0  # 通常加圧の1周終了時、この圧力以下のセルを補助加圧
+ASSIST_WAIT_SEC = 1.0  # 対象がある場合のみ、補助加圧の前後にそれぞれ待つ時間[s]
 PRESSURE_CHECK_INTERVAL_SEC = 0.2  # 通常指令の合間に圧力を確認する間隔[s]
 
 # 全48セルの減圧下限値・補助加圧の終了圧力 [kPa]
@@ -383,7 +384,8 @@ class NormalPressureControl:
     """通常回転の指令と48セルの補助加圧を同じCMBにまとめる。"""
 
     def __init__(self):
-        self.assisting = set()
+        self.assist_phase = None
+        self.assist_deadline = 0.0
         self.pending = set()
         self.base_states = []
         self.last_command = None
@@ -393,8 +395,23 @@ class NormalPressureControl:
         self.base_states = make_unit_states(pressurize_cells, depressurize_cells)
         self.update(force=True)
 
+    def begin_cycle_check(self):
+        # 最後のIdle指令を送った後の圧力で、今回の対象を一度だけ決める。
+        self.assist_phase = "check"
+        self.update(force=True)
+
+    def cycle_check_finished(self):
+        if self.assist_phase == "after" and time.monotonic() >= self.assist_deadline:
+            self.assist_phase = None
+            return True
+        return False
+
     def update(self, *, force=False):
-        if not self.base_states or (not force and time.monotonic() < self.next_check):
+        now = time.monotonic()
+        if self.assist_phase == "before" and now >= self.assist_deadline:
+            self.assist_phase = "filling"
+            force = True
+        if not self.base_states or (not force and now < self.next_check):
             return
 
         try:
@@ -403,8 +420,25 @@ class NormalPressureControl:
             log.event("圧力取得失敗", str(exc))
             readings = {}
 
+        if self.assist_phase == "check":
+            # 欠測時は対象なしとみなさず、全48セルが揃うまで再取得する。
+            if all(len(readings.get(unit, ())) == 3 and all(map(math.isfinite, readings[unit]))
+                   for unit in range(1, 17)):
+                self.pending = {
+                    (unit, index)
+                    for unit in range(1, 17)
+                    for index, pressure in enumerate(readings[unit], start=1)
+                    if pressure <= LOW_PRESSURE_START_KPA
+                }
+                if self.pending:
+                    self.assist_phase = "before"
+                    self.assist_deadline = time.monotonic() + ASSIST_WAIT_SEC
+                    log.event("補助加圧対象", str(sorted(self.pending)))
+                else:
+                    self.assist_phase = "after"
+                    self.assist_deadline = 0.0
+
         states = []
-        active = set()
         for unit, base in enumerate(self.base_states, start=1):
             pressures = readings.get(unit)
             limits = MIN_VENT_PRESSURE_KPA.get(unit)
@@ -419,17 +453,14 @@ class NormalPressureControl:
                     continue
 
                 pressure, limit = pressures[index], limits[index]
-                if pressure >= limit:
+                if self.assist_phase == "filling" and pressure >= limit:
                     self.pending.discard(key)
-                elif pressure <= LOW_PRESSURE_START_KPA:
-                    self.pending.add(key)
 
                 if mode == "1":
                     digits.append("1")  # 通常の加圧時間は短縮しない
-                elif key in self.pending:
-                    active.add(key)
+                elif self.assist_phase == "filling" and key in self.pending:
                     digits.append("1")
-                elif mode == "2" and pressure > limit and key not in self.assisting:
+                elif mode == "2" and pressure > limit:
                     digits.append("2")
                 else:
                     digits.append("0")
@@ -444,7 +475,10 @@ class NormalPressureControl:
         if force or command != self.last_command:
             send_hidas_command(command)
             self.last_command = command
-        self.assisting = active
+        if self.assist_phase == "filling" and not self.pending:
+            self.assist_phase = "after"
+            self.assist_deadline = time.monotonic() + ASSIST_WAIT_SEC
+            log.event("補助加圧完了")
         self.next_check = time.monotonic() + PRESSURE_CHECK_INTERVAL_SEC
 
 
@@ -1391,12 +1425,15 @@ def run_pressurize_sequence(sequence_state):
     同じサイクル内の2回目以降の加圧は通常時間とする。
 
     戻り値のone_cycle_finishedは、内部の加圧セル列を1周し、
-    最後のセルをIdleにした時点でTrueになる。
+    必要な補助加圧と前後の待機が完了した時点でTrueになる。
     """
     if sequence_state is None:
         return sequence_state, False
 
     now = time.monotonic()
+
+    if normal_pressure.assist_phase is not None:
+        return sequence_state, normal_pressure.cycle_check_finished()
 
     # 最初に減圧指示を出してから、指定時間だけ待つ
     if sequence_state.get("waiting_after_depressurize", False):
@@ -1429,7 +1466,7 @@ def run_pressurize_sequence(sequence_state):
         if now - pressurize_start_time < active_pressurize_duration:
             return sequence_state, False
 
-        # 通常加圧を終了し、低圧のセルだけ補助加圧を続ける。
+        # 通常加圧を終了する。
         print(f"セル{active_cell}をアイドル状態にしてください")
 
         log.command("通常回転","Idle指令",active_cell)
@@ -1447,7 +1484,8 @@ def run_pressurize_sequence(sequence_state):
             sequence_state["cycle_count"] = cycle_count + 1
             sequence_state["waiting_after_idle"] = False
             sequence_state["idle_start_time"] = None
-            return sequence_state, True
+            normal_pressure.begin_cycle_check()
+            return sequence_state, normal_pressure.cycle_check_finished()
 
         # 次のセルへ進む前に、Idle状態で待つ
         sequence_state["sequence_index"] = sequence_index
@@ -2227,7 +2265,8 @@ try:
             and recovery_state is None
             and recovery_search_state is None
         )
-        if normal_rotation:
+        # 周回末の補助加圧中にマーカー復帰指令で上書きしない。
+        if normal_rotation and normal_pressure.assist_phase is None:
             idle_id = idle_cell_id(current_start_id)
             detected = any(m["assigned_id"] == idle_id for m in markers)
             if marker_pause is None and not detected:
