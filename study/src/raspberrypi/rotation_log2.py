@@ -44,7 +44,8 @@ DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始まで
 # =========================
 # 加圧・減圧セル停滞時の復帰動作
 # =========================
-MAX_STALLED_CYCLES = 10  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
+INITIAL_MAX_STALLED_CYCLES = 5  # 最初の加圧・減圧構成
+MAX_STALLED_CYCLES = 10  # 構成が一度でも変わった後
 RECOVERY_SHORT_DISTANCE_RATIO = 0.65  # 隣接距離の中央値に対する比率がこの値未満ならIdleセルを単独加圧
 RECOVERY_IDLE_TARGET_RATIO = 0.80  # 最新の隣接距離の中央値に対し、この比率以上で終了
 RECOVERY_IDLE_PRESSURIZE_SEC = 5.0  # Idleセル単独加圧1回の時間[s]
@@ -1089,7 +1090,7 @@ def start_idle_pulse(state):
     state["deadline"] = time.monotonic() + RECOVERY_IDLE_PRESSURIZE_SEC
 
 
-def start_stall_recovery(sequence_state, markers):
+def start_stall_recovery(sequence_state, markers, stalled_cycles):
     """停滞時に一度だけ、Idleセル単独加圧と従来の一括加圧を選択する。"""
     if sequence_state is None:
         return None
@@ -1122,7 +1123,7 @@ def start_stall_recovery(sequence_state, markers):
         }
 
     print(
-        f"加圧・減圧セルが{MAX_STALLED_CYCLES}サイクル変わらなかったため、"
+        f"加圧・減圧セルが{stalled_cycles}サイクル変わらなかったため、"
         f"復帰動作を開始します"
     )
     print(
@@ -2095,6 +2096,8 @@ target_reached = False
 
 # 同じ加圧・減圧セルの組み合わせで終了した内部サイクル数
 stalled_cycle_count = 0
+stall_cycle_limit = INITIAL_MAX_STALLED_CYCLES
+initial_start_id = None
 stall_reference_control = None
 
 # 加圧・減圧セル停滞時の復帰動作状態
@@ -2249,6 +2252,7 @@ try:
             current_start_id = find_initial_start_id(markers)
 
             if current_start_id is not None:
+                initial_start_id = current_start_id
                 sequence_number += 1
                 sequence_state = start_new_sequence(
                     current_start_id,
@@ -2385,18 +2389,22 @@ try:
                 stall_reference_control = current_control
                 stalled_cycle_count = 1
 
-            log.event("加圧セル列を1周",f"同じP/N構成 {stalled_cycle_count}/{MAX_STALLED_CYCLES}")
+            # 同じ構成での復帰では上限を維持し、構成変更後は初期値に戻さない。
+            if current_start_id != initial_start_id or control_start_id != initial_start_id:
+                stall_cycle_limit = MAX_STALLED_CYCLES
+
+            log.event("加圧セル列を1周", f"同じP/N構成 {stalled_cycle_count}/{stall_cycle_limit}")
             print(
                 f"同じ加圧・減圧セルでの経過サイクル数: "
-                f"{stalled_cycle_count}/{MAX_STALLED_CYCLES}"
+                f"{stalled_cycle_count}/{stall_cycle_limit}"
             )
 
-            if stalled_cycle_count >= MAX_STALLED_CYCLES:
+            if stalled_cycle_count >= stall_cycle_limit:
                 log.recovery += 1
                 log.stage = "停滞判定"
                 log.event("停滞判定",f"同じP/N構成 {stalled_cycle_count}サイクル")
                 normal_pressure = NormalPressureControl()
-                recovery_state = start_stall_recovery(sequence_state, markers)
+                recovery_state = start_stall_recovery(sequence_state, markers, stalled_cycle_count)
                 waiting_for_motion_result = False
                 waiting_for_next_cycle = False
                 pending_start_id = None
