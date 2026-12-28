@@ -44,7 +44,7 @@ DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始まで
 # =========================
 # 加圧・減圧セル停滞時の復帰動作
 # =========================
-INITIAL_MAX_STALLED_CYCLES = 10  # 最初の加圧・減圧構成
+INITIAL_MAX_STALLED_CYCLES = 4  # 最初の加圧・減圧構成
 MAX_STALLED_CYCLES = 10  # 構成が一度でも変わった後
 RECOVERY_SHORT_DISTANCE_RATIO = 0.65  # 隣接距離の中央値に対する比率がこの値未満ならIdleセルを単独加圧
 RECOVERY_IDLE_TARGET_RATIO = 0.80  # 最新の隣接距離の中央値に対し、この比率以上で終了
