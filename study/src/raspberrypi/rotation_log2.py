@@ -73,7 +73,7 @@ SOCKET_TIMEOUT_SEC = 5.0  # TCP接続・送受信のタイムアウト時間[s]
 
 LOW_PRESSURE_START_KPA = 1.0  # 通常加圧の1周終了時、この圧力以下のセルを補助加圧
 ASSIST_WAIT_SEC = 1.0  # 対象がある場合のみ、補助加圧の前後にそれぞれ待つ時間[s]
-PRESSURE_CHECK_INTERVAL_SEC = 0.2  # 通常指令の合間に圧力を確認する間隔[s]
+PRESSURE_CHECK_INTERVAL_SEC = 1.0  # 補助加圧中の圧力確認・周回末の欠測時の再取得間隔[s]
 
 # 全48セルの減圧下限値・補助加圧の終了圧力 [kPa]
 # ユニットID: [セル1, セル2, セル3]（圧力応答の順）
@@ -407,8 +407,13 @@ class NormalPressureControl:
         return False
 
     def update(self, *, force=False):
+        # 通常回転中は指令時だけ減圧下限を判定し、加圧途中の再送を避ける。
+        if not force and self.assist_phase in (None, "after"):
+            return
         now = time.monotonic()
-        if self.assist_phase == "before" and now >= self.assist_deadline:
+        if self.assist_phase == "before":
+            if now < self.assist_deadline:
+                return
             self.assist_phase = "filling"
             force = True
         if not self.base_states or (not force and now < self.next_check):
