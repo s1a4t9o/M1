@@ -46,7 +46,10 @@ DEPRESSURIZE_INTERVAL_SEC = 3.0  # 初回の減圧指示から加圧開始まで
 # =========================
 MAX_STALLED_CYCLES = 10  # 同じ加圧・減圧構成がこの周回数続くと復帰動作
 RECOVERY_SHORT_DISTANCE_RATIO = 0.65  # 隣接距離の中央値に対する比率がこの値未満ならIdleセルを単独加圧
-RECOVERY_IDLE_PRESSURIZE_SEC = 15.0  # 短縮時のIdleセル単独加圧時間[s]
+RECOVERY_IDLE_TARGET_RATIO = 0.80  # 最新の隣接距離の中央値に対し、この比率以上で終了
+RECOVERY_IDLE_PRESSURIZE_SEC = 5.0  # Idleセル単独加圧1回の時間[s]
+RECOVERY_IDLE_WAIT_SEC = 1.0  # 全セルIdle後、距離を再判定するまでの時間[s]
+RECOVERY_IDLE_MAX_ATTEMPTS = 10  # 初回を含む単独加圧の上限
 RECOVERY_PRESSURIZE_SEC = 15.0  # 復帰時の一括加圧時間[s]
 RECOVERY_MIN_VENT_PRESSURE_KPA = 1.0  # 従来復帰の探索・反復中のみ適用する共通の減圧下限値[kPa]
 RECOVERY_EXCLUDED_UNITS = set()  # 復帰時の一括加圧から除外するユニットID
@@ -1047,7 +1050,7 @@ def start_new_sequence(start_id, sequence_number):
     }
 
 
-def is_idle_gap_short(start_id, markers):
+def measure_idle_gap(start_id, markers):
     """現在のフレームで両端のIDが一意に分かる隣接区間だけを比較する。"""
     centers = {}
     for marker in markers:
@@ -1063,18 +1066,27 @@ def is_idle_gap_short(start_id, markers):
 
     pair = f"ID{start_id}-{idle_cell_id(start_id)}"
     if start_id not in distances or len(distances) < 2:
-        log.event("復帰距離判定不可・従来復帰", pair)
-        return False
+        return None
 
     distance = distances[start_id]
     median = float(np.median(list(distances.values())))
-    threshold = median * RECOVERY_SHORT_DISTANCE_RATIO
-    short = distance < threshold
+    if not math.isfinite(distance) or not math.isfinite(median) or median <= 0:
+        return None
     detail = (f"{pair}: {distance:.2f}px / 中央値 {median:.2f}px "
-              f"({len(distances)}区間) / 閾値 {threshold:.2f}px")
+              f"({len(distances)}区間) / 比率 {distance / median:.1%}")
     print(f"復帰距離判定: {detail}")
-    log.event("短縮・Idleセル復帰" if short else "従来復帰", detail)
-    return short
+    return distance, median, detail
+
+
+def start_idle_pulse(state):
+    idle_id = idle_cell_id(state["start_id"])
+    state["attempt"] += 1
+    print(f"Idleセル{idle_id}を{RECOVERY_IDLE_PRESSURIZE_SEC}秒間単独加圧"
+          f"（{state['attempt']}/{RECOVERY_IDLE_MAX_ATTEMPTS}回）")
+    log.command("Idleセル復帰", "単独加圧開始", idle_id, [idle_id])
+    send_cell_command(pressurize_cells=[idle_id])
+    state["phase"] = "pressurize"
+    state["deadline"] = time.monotonic() + RECOVERY_IDLE_PRESSURIZE_SEC
 
 
 def start_stall_recovery(sequence_state, markers):
@@ -1083,16 +1095,17 @@ def start_stall_recovery(sequence_state, markers):
         return None
 
     start_id = sequence_state["pressurize_cells"][0]
-    if is_idle_gap_short(start_id, markers):
-        idle_id = idle_cell_id(start_id)
-        print(f"復帰動作: Idleセル{idle_id}を{RECOVERY_IDLE_PRESSURIZE_SEC}秒間単独加圧します")
-        log.command("Idleセル復帰", "単独加圧開始", idle_id, [idle_id])
-        send_cell_command(pressurize_cells=[idle_id])
-        return {
-            "recovery_cells": [idle_id],
-            "deadline": time.monotonic() + RECOVERY_IDLE_PRESSURIZE_SEC,
-            "search_after": False,
-        }
+    gap = measure_idle_gap(start_id, markers)
+    if gap is None:
+        log.event("復帰距離判定不可・従来復帰", f"ID{start_id}-{idle_cell_id(start_id)}")
+    else:
+        distance, median, detail = gap
+        if distance < median * RECOVERY_SHORT_DISTANCE_RATIO:
+            log.event("短縮・Idleセル復帰", detail)
+            state = {"start_id": start_id, "attempt": 0, "search_after": False}
+            start_idle_pulse(state)
+            return state
+        log.event("従来復帰", detail)
 
     recovery_cells = sorted(
         set(sequence_state["depressurize_cells"])
@@ -1125,8 +1138,8 @@ def start_stall_recovery(sequence_state, markers):
     }
 
 
-def run_stall_recovery(recovery_state):
-    """復帰加圧時間の終了後に全セルをIdleへ戻す。"""
+def run_stall_recovery(recovery_state, markers):
+    """従来復帰は一括加圧後に終了し、Idleセル復帰は毎回の待機後に再判定する。"""
     if recovery_state is None:
         return True
 
@@ -1136,10 +1149,32 @@ def run_stall_recovery(recovery_state):
     if time.monotonic() < recovery_state["deadline"]:
         return False
 
+    if not recovery_state["search_after"] and recovery_state["phase"] == "wait":
+        gap = measure_idle_gap(recovery_state["start_id"], markers)
+        attempt = recovery_state["attempt"]
+        if gap is None:
+            # 距離が確認できないまま追加加圧しない。
+            log.event("Idleセル復帰・判定不可で通常制御へ", attempt)
+            return True
+        distance, median, detail = gap
+        if distance >= median * RECOVERY_IDLE_TARGET_RATIO:
+            log.event("Idleセル復帰・目標到達", f"{attempt}回目 {detail}")
+            return True
+        if attempt >= RECOVERY_IDLE_MAX_ATTEMPTS:
+            log.event("Idleセル復帰・回数上限", f"{attempt}回目 {detail}")
+            return True
+        log.event("Idleセル復帰・再加圧", f"{attempt}回目 {detail}")
+        start_idle_pulse(recovery_state)
+        return False
+
     print("復帰加圧を終了し、全セルをアイドル状態にします")
     stage = "復帰加圧" if recovery_state["search_after"] else "Idleセル復帰"
     log.command(stage, "復帰加圧終了・全セルIdle")
     send_all_idle()
+    if not recovery_state["search_after"]:
+        recovery_state["phase"] = "wait"
+        recovery_state["deadline"] = time.monotonic() + RECOVERY_IDLE_WAIT_SEC
+        return False
     return True
 
 
@@ -2224,7 +2259,7 @@ try:
                 step2_first_output_done = True
 
         if recovery_state is not None:
-            recovery_finished = run_stall_recovery(recovery_state)
+            recovery_finished = run_stall_recovery(recovery_state, markers)
 
             if recovery_finished:
                 search_after = recovery_state["search_after"]
